@@ -1,0 +1,237 @@
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+
+
+// --- Definicje pinów silników ---
+#define ENA 13
+#define IN1 14
+#define IN2 12
+#define ENB 25
+#define IN3 26
+#define IN4 27
+
+
+// --- Definicje pinów listwy Cytron ---
+#define SENS_L  34
+#define SENS_ML 35
+#define SENS_C  32
+#define SENS_MR 33
+#define SENS_R  15
+
+
+#define LED_BUILTIN 2
+
+
+int speedBase = 105;  
+float Kp = 90.0;    
+int speedSpin = 220;  
+float lastError = 0;
+
+
+const char* ssid = "iPhone (Amelia)";
+const char* password = "123456789";
+const char* serverUrl = "https://milosz0307.pythonanywhere.com/mes";
+const char* checkStartUrl = "https://milosz0307.pythonanywhere.com/check_start";
+
+
+unsigned long czasStartuOkrazenia = 0;
+
+
+const int MAX_ZMIAN = 60;          
+int historiaCzujnikow[MAX_ZMIAN];  
+int licznikZmian = 0;
+int ostatniStanCzujnikow = -1;    
+
+
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+
+  pinMode(LED_BUILTIN, OUTPUT);
+  pinMode(ENA, OUTPUT); pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+  pinMode(ENB, OUTPUT); pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
+  pinMode(SENS_L, INPUT); pinMode(SENS_ML, INPUT); pinMode(SENS_C, INPUT);
+  pinMode(SENS_MR, INPUT); pinMode(SENS_R, INPUT);
+
+
+  drive(0, 0); // Upewnij się, że silniki stoją na starcie
+
+
+  WiFi.disconnect(true);
+  delay(500);
+  WiFi.mode(WIFI_STA);
+ 
+  Serial.print("[WiFi] Laczenie z hotspotem");
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\n[WiFi] Polaczono pomyślnie!");
+ 
+  // =========================================================================
+  // PĘTLA BLOKADY: Czekanie na komendę z Basha / Serwera
+  // =========================================================================
+  bool moznaStartowac = false;
+  Serial.println("[System] Robot zablokowany. Czekam na sygnal startu z konsoli...");
+ 
+  while (!moznaStartowac) {
+    // Szybkie mignięcie diody sygnalizujące czuwanie
+    digitalWrite(LED_BUILTIN, HIGH); delay(100);
+    digitalWrite(LED_BUILTIN, LOW);  delay(100);
+   
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFiClientSecure *client = new WiFiClientSecure;
+      if (client) {
+        client->setInsecure();
+        HTTPClient http;
+        http.begin(*client, checkStartUrl);
+       
+        int httpCode = http.GET();
+        if (httpCode == 200) {
+          String payload = http.getString();
+          Serial.print("[Odpowiedz Serwera]: ");
+          Serial.println(payload);
+         
+          // Jeśli serwer zwrócił tekst "start":true
+          if (payload.indexOf("true") >= 0) {
+            moznaStartowac = true;
+          }
+        } else {
+          Serial.print("[HTTP] Blad sprawdzania startu, kod: ");
+          Serial.println(httpCode);
+        }
+        http.end();
+        delete client;
+      }
+    }
+    delay(1000); // Odpytuj serwer dokładnie co 1 sekundę
+  }
+ 
+  // Sygnał odebrany! Zapalamy diodę na stałe i ruszamy
+  digitalWrite(LED_BUILTIN, HIGH);
+  Serial.println("[START] Sygnal odebrany! Robot rusza do wyscigu!");
+  delay(500);
+ 
+  czasStartuOkrazenia = millis();
+}
+
+
+void loop() {
+  int valL  = digitalRead(SENS_L);
+  int valML = digitalRead(SENS_ML);
+  int valC  = digitalRead(SENS_C);
+  int valMR = digitalRead(SENS_MR);
+  int valR  = digitalRead(SENS_R);
+
+
+  int error = 0;
+  int activeSensors = 0;
+
+
+  if (valL == 1)  { error += -2; activeSensors++; }
+  if (valML == 1) { error += -1; activeSensors++; }
+  if (valC == 1)  { error += 0;  activeSensors++; }
+  if (valMR == 1) { error += 1;  activeSensors++; }
+  if (valR == 1)  { error += 2;  activeSensors++; }
+
+
+  int aktualnyStan = 100000 + (valL * 10000 + valML * 1000 + valC * 100 + valMR * 10 + valR);
+
+
+  if (aktualnyStan != ostatniStanCzujnikow && licznikZmian < MAX_ZMIAN && activeSensors < 5) {
+    historiaCzujnikow[licznikZmian] = aktualnyStan;
+    licznikZmian++;
+    ostatniStanCzujnikow = aktualnyStan;
+  }
+
+
+  // WARUNEK METY: WSZYSTKIE 5 NA CZARNYM
+  if (activeSensors == 5) {
+    drive(0, 0);
+    digitalWrite(LED_BUILTIN, LOW);
+    unsigned long obecnyCzas = millis();
+    float czasKoncowy = (obecnyCzas - czasStartuOkrazenia) / 1000.0;
+   
+    // A. WYSYŁANIE CZASU
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFiClientSecure *client = new WiFiClientSecure;
+      if (client) {
+        client->setInsecure();
+        HTTPClient http;
+        http.begin(*client, serverUrl);
+        http.addHeader("Content-Type", "application/json");
+        String payload = "{\"value\":" + String(czasKoncowy) + ",\"sensors_id\":1}";
+        http.POST(payload);
+        http.end();
+        delete client;
+      }
+    }
+    delay(200);
+
+
+    // B. WYSYŁANIE CZUJNIKÓW
+    for (int i = 0; i < licznikZmian; i++) {
+      if (WiFi.status() == WL_CONNECTED) {
+        WiFiClientSecure *client = new WiFiClientSecure;
+        if (client) {
+          client->setInsecure();
+          HTTPClient http;
+          http.begin(*client, serverUrl);
+          http.addHeader("Content-Type", "application/json");
+          String payload = "{\"value\":" + String(historiaCzujnikow[i]) + ",\"sensors_id\":1}";
+          http.POST(payload);
+          http.end();
+          delete client;
+        }
+      }
+      delay(150);
+    }
+
+
+    while (true) {
+      drive(0, 0);
+      delay(1000);
+    }
+  }
+
+
+  // LOGIKA JAZDY
+  if (activeSensors == 0) {
+    if (lastError < -0.5) { drive(speedSpin, -speedSpin); }
+    else if (lastError > 0.5) { drive(-speedSpin, speedSpin); }
+    else { drive(0, 0); }
+  }
+  else {
+    float averageError = (float)error / activeSensors;
+    lastError = averageError;
+    int currentBase = speedBase;
+    if (abs(averageError) >= 1.5) { currentBase = 0; }
+    else if (abs(averageError) > 0.5) { currentBase = speedBase - 25; }
+
+
+    int turnCorrection = averageError * Kp;
+    int leftSpeed = currentBase - turnCorrection;  
+    int rightSpeed = currentBase + turnCorrection;
+    leftSpeed = constrain(leftSpeed, -255, 255);
+    rightSpeed = constrain(rightSpeed, -255, 255);
+    drive(leftSpeed, rightSpeed);
+  }
+}
+
+
+void drive(int speedLeft, int speedRight) {
+  if (speedLeft >= 0) {
+    digitalWrite(IN1, LOW);  digitalWrite(IN2, HIGH); analogWrite(ENA, speedLeft);
+  } else {
+    digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);  analogWrite(ENA, -speedLeft);
+  }
+  if (speedRight >= 0) {
+    digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);  analogWrite(ENB, speedRight);
+  } else {
+    digitalWrite(IN3, LOW);  digitalWrite(IN4, HIGH); analogWrite(ENB, -speedRight);
+  }
+}
+

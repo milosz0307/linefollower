@@ -1,0 +1,358 @@
+import pprint
+from flask import Flask, redirect, render_template, request, jsonify, abort, flash, make_response
+from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import desc, asc
+from flask_marshmallow import Marshmallow
+from marshmallow import Schema, fields
+from datetime import datetime, timedelta
+import os
+from os.path import isfile, join
+from os import listdir
+import json
+from io import StringIO
+from werkzeug.wrappers import Response
+import itertools
+import random
+import string
+
+
+app = Flask(__name__)
+app.secret_key = "development key"
+
+SIGNAL_FILE = "/home/milosz0307/start_signal.txt"
+
+
+# =========================================================================
+# KONFIGURACJA BAZY DANYCH MYSQL
+# =========================================================================
+
+SQLALCHEMY_DATABASE_URI = (
+    "mysql+mysqlconnector://{username}:{password}@{hostname}/{databasename}"
+).format(
+    username="Mechaniczny",
+    password="alamakota",
+    hostname="Mechaniczny.mysql.pythonanywhere-services.com",
+    databasename="Mechaniczny$line1",
+)
+
+
+app.config["SQLALCHEMY_DATABASE_URI"] = SQLALCHEMY_DATABASE_URI
+app.config["SQLALCHEMY_POOL_RECYCLE"] = 299
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True}
+
+db = SQLAlchemy(app)
+ma = Marshmallow(app)
+
+
+# =========================================================================
+# UŻYTKOWNICY
+# =========================================================================
+
+class Users(db.Model):
+    __tablename__ = "users"
+
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(4096))
+    date = db.Column(db.DATETIME)
+    email = db.Column(db.String(4096))
+    password = db.Column(db.String(4096))
+
+    def __init__(self, username, date, email, password):
+        self.username = username
+        self.date = date
+        self.email = email
+        self.password = password
+
+
+class UsersSchema(ma.Schema):
+    id = fields.Int(required=True)
+    username = fields.Str(required=True)
+    date = fields.DateTime()
+    email = fields.Str(required=True)
+    password = fields.Str(required=True)
+
+    class Meta:
+        fields = ("id", "username", "date", "email")
+
+
+user_schema = UsersSchema()
+users_schema = UsersSchema(many=True)
+
+
+# =========================================================================
+# URZĄDZENIA
+# =========================================================================
+
+class Device(db.Model):
+    __tablename__ = "device"
+
+    id = db.Column(db.Integer, primary_key=True)
+    model = db.Column(db.String(4096))
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id"),
+        nullable=False
+    )
+
+    def __init__(self, model, user_id):
+        self.model = model
+        self.user_id = user_id
+
+
+class DeviceSchema(ma.Schema):
+    id = fields.Int(required=True)
+    model = fields.Str(required=True)
+    user_id = fields.Int(required=True)
+
+    class Meta:
+        fields = ("id", "model", "user_id")
+
+
+device_schema = DeviceSchema()
+devices_schema = DeviceSchema(many=True)
+
+
+# =========================================================================
+# CZUJNIKI
+# =========================================================================
+
+class Sensors(db.Model):
+    __tablename__ = "sensors"
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(4096))
+
+    device_id = db.Column(
+        db.Integer,
+        db.ForeignKey("device.id"),
+        nullable=False
+    )
+
+    def __init__(self, name, device_id):
+        self.name = name
+        self.device_id = device_id
+
+
+class SensorsSchema(ma.Schema):
+    id = fields.Int(required=True)
+    name = fields.Str(required=True)
+    device_id = fields.Int(required=True)
+
+    class Meta:
+        fields = ("id", "name", "device_id")
+
+
+sensor_schema = SensorsSchema()
+sensors_schema = SensorsSchema(many=True)
+
+
+# =========================================================================
+# POMIARY / WYNIKI OKRĄŻEŃ
+# =========================================================================
+
+class Mes(db.Model):
+    __tablename__ = "mes"
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    value = db.Column(
+        db.Numeric(10, 2),
+        nullable=False
+    )
+
+    sensors_id = db.Column(
+        db.Integer,
+        db.ForeignKey("sensors.id"),
+        nullable=False
+    )
+
+    created_at = db.Column(db.DATETIME)
+
+    def __init__(self, value, sensors_id, created_at):
+        self.value = value
+        self.sensors_id = sensors_id
+        self.created_at = created_at
+
+
+class MesSchema(ma.Schema):
+    id = fields.Int(required=True)
+
+    value = fields.Decimal(
+        as_string=True,
+        places=2,
+        required=True
+    )
+
+    sensors_id = fields.Int(required=True)
+    created_at = fields.DateTime()
+
+    class Meta:
+        fields = ("id", "value", "sensors_id", "created_at")
+
+
+mes_schema = MesSchema()
+mess_schema = MesSchema(many=True)
+
+
+# =========================================================================
+# ENDPOINTY GET
+# =========================================================================
+
+@app.route("/user/<id>", methods=["GET"])
+def get_user_bqqqy_one(id):
+    user = db.session.get(Users, id)
+    result = user_schema.dump(user)
+    return jsonify(result)
+
+
+@app.route("/users", methods=["GET"])
+def get_userqqqq_by():
+    users = Users.query.all()
+    result = users_schema.dump(users)
+    return jsonify(result)
+
+
+@app.route("/device/<id>", methods=["GET"])
+def get_device_bqqqy_one(id):
+    device = db.session.get(Device, id)
+    result = device_schema.dump(device)
+    return jsonify(result)
+
+
+@app.route("/devices", methods=["GET"])
+def get_deviceqqqq_by():
+    devices = Device.query.all()
+    result = devices_schema.dump(devices)
+    return jsonify(result)
+
+
+@app.route("/sensor/<id>", methods=["GET"])
+def get_sensor_bqqqy_one(id):
+    sensor = db.session.get(Sensors, id)
+    result = sensor_schema.dump(sensor)
+    return jsonify(result)
+
+
+@app.route("/sensors", methods=["GET"])
+def get_sensorsqqqq_by():
+    sensors = Sensors.query.all()
+    result = sensors_schema.dump(sensors)
+    return jsonify(result)
+
+
+@app.route("/mes/<id>", methods=["GET"])
+def get_mes_bqqqy_one(id):
+    mes = db.session.get(Mes, id)
+    result = mes_schema.dump(mes)
+    return jsonify(result)
+
+
+@app.route("/mess", methods=["GET"])
+def get_messqqqq_by():
+    measurements = Mes.query.order_by(Mes.created_at.desc()).all()
+    result = mess_schema.dump(measurements)
+    return jsonify(result)
+
+
+# =========================================================================
+# ENDPOINT POST
+# ODBIERANIE INFORMACJI O ZAKOŃCZENIU OKRĄŻENIA
+# =========================================================================
+
+@app.route("/mes", methods=["POST"])
+def add_mes():
+    data = request.get_json(silent=True)
+
+    if not data:
+        return jsonify({
+            "error": "Brak danych JSON"
+        }), 400
+
+    value = data.get("value")
+    sensors_id = data.get("sensors_id", 1)
+
+    if value is None:
+        return jsonify({
+            "error": "Brak pola value"
+        }), 400
+
+    new_mes = Mes(
+        value=value,
+        sensors_id=sensors_id,
+        created_at=datetime.now()
+    )
+
+    try:
+        db.session.add(new_mes)
+        db.session.flush()
+
+        # Zachowanie maksymalnie 100 najnowszych rekordów
+        total_records = db.session.query(Mes).count()
+
+        if total_records > 100:
+            records_to_delete = total_records - 100
+
+            oldest_records = (
+                db.session.query(Mes.id)
+                .order_by(Mes.created_at.asc())
+                .limit(records_to_delete)
+                .all()
+            )
+
+            oldest_ids = [record[0] for record in oldest_records]
+
+            if oldest_ids:
+                (
+                    db.session.query(Mes)
+                    .filter(Mes.id.in_(oldest_ids))
+                    .delete(synchronize_session=False)
+                )
+
+        db.session.commit()
+
+    except Exception as error:
+        db.session.rollback()
+
+        return jsonify({
+            "error": "Błąd zapisu do bazy danych",
+            "details": str(error)
+        }), 500
+
+    return jsonify({
+        "status": "saved",
+        "id": new_mes.id,
+        "value": float(new_mes.value),
+        "sensors_id": new_mes.sensors_id,
+        "created_at": new_mes.created_at.isoformat()
+    }), 201
+
+
+
+# =========================================================================
+# SYSTEM ZDALNEGO STARTU
+# =========================================================================
+@app.route("/trigger_start", methods=["GET", "POST"])
+def trigger_start():
+    with open(SIGNAL_FILE, "w") as f:
+        f.write("1")
+    return jsonify({"status": "START_TRIGGERED", "info": "Wpisano 1 do pliku"})
+
+@app.route("/check_start", methods=["GET"])
+def check_start():
+    status = "0"
+    if os.path.exists(SIGNAL_FILE):
+        with open(SIGNAL_FILE, "r") as f:
+            status = f.read().strip()
+    
+    if status == "1":
+        with open(SIGNAL_FILE, "w") as f:
+            f.write("0")  # Reset flagi, żeby robot nie startował w kółko
+        return jsonify({"start": True})
+        
+    return jsonify({"start": False})
+
+if __name__ == "__main__":
+    app.run(debug=True)
